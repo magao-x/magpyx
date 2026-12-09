@@ -29,7 +29,10 @@ def get_response_measurements(camstream, dmstream, dmdivstream, divcmds, modecmd
     cur0 = dmstream.grab_latest()
     cur1 = dmdivstream.grab_latest()
 
-    meas = []
+    # meas = []
+    print(modecmds.shape, divcmds.shape)
+    measurements = np.ones((modecmds.shape[0], divcmds.shape[0], camstream.shape[0], camstream.shape[1]), dtype=np.float64)
+    measurements[:] = 0
     for i, cmd in enumerate(modecmds):
         if (i % 100) == 0:
             print(f'{i+1}/{len(modecmds)}')
@@ -39,11 +42,14 @@ def get_response_measurements(camstream, dmstream, dmdivstream, divcmds, modecmd
 
         # collect diversity measurements for that mode
         imcube = get_probed_measurements(camstream, dmdivstream, divcmds, navg=navg, dmdelay=dmdelay)
-
-        meas.append(imcube)
+        
+        # meas.append(imcube)
+        # print(imcube.shape)
+        measurements[i] = imcube
 
     # restore
     dmstream.write(cur0)
     dmdivstream.write(cur1)
-
-    return np.asarray(meas)#.swapaxes(0,1) # nmodes x ndiv x xpix x ypix
+    print('IT WORKED')
+    # return np.asarray(meas)#.swapaxes(0,1) # nmodes x ndiv x xpix x ypix
+    return measurements
