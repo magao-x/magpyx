@@ -1,13 +1,13 @@
-import purepyindi as indi
-from purepyindi.constants import parse_string_into_enum
+import purepyindi2 as indi
+from purepyindi2.constants import parse_string_into_enum
 
 from configparser import ConfigParser
 import curses
 from contextlib import contextmanager,redirect_stderr,redirect_stdout
 from os import devnull
 
-from .utils import indi_send_and_wait
-from time import sleep
+from .utils import indi_send_and_wait, get_indi_client, INDI_TIMEOUT_SEC
+from time import sleep, time
 import os
 
 class CaseConfigParser(ConfigParser):
@@ -74,7 +74,7 @@ def suppress_stdout_stderr():
             yield (err, out)
 
 
-def console_status(status_dict, presetname='', auto_exit=True):
+def console_status(status_dict, presetname='', auto_exit=True, timeout=INDI_TIMEOUT_SEC):
     stdscr = curses.initscr()
     curses.noecho()
     curses.cbreak()
@@ -89,11 +89,13 @@ def console_status(status_dict, presetname='', auto_exit=True):
     
     try:
         exit = False
+        start = time()
         while not exit:
             report_state(status_dict, presetname, stdscr)
             sleep(0.5)
             if auto_exit:
-                exit = all([v['status'] == 'READY' for v in status_dict.values()])
+                exit = (all([v['status'] == 'READY' for v in status_dict.values()])
+                        or time() - start >= timeout)
         report_state(status_dict, presetname, stdscr)
         sleep(5)
     except KeyboardInterrupt:
@@ -171,12 +173,12 @@ def print_device_status(stdscr, name, devdict, row):
         stdscr.addstr(f'{status}', curses.color_pair(2) | curses.A_BOLD | curses.A_BLINK)
     stdscr.clrtoeol()
 
-def indi_send_status(client, cmd_dict, presetname, tol=1e-3, status_dict=None, wait_for_properties=True, curses=False, curses_auto_exit=True, timeout=None):
+def indi_send_status(client, cmd_dict, presetname, tol=1e-3, status_dict=None, wait_for_properties=True, curses=False, curses_auto_exit=True, timeout=INDI_TIMEOUT_SEC):
     '''
     Send a dictionary of commands and return a dictionary whose values
-    are updated by purepyindi watchers.
+    are updated by purepyindi2 callbacks.
 
-    Re-implements a version of the purepyindi `wait_for_state` watcher to
+    Re-implements a version of `utils.wait_for_state` to
     make the status dict accessible for status reporting in curses.
     ''' 
 
@@ -191,8 +193,8 @@ def indi_send_status(client, cmd_dict, presetname, tol=1e-3, status_dict=None, w
                                    timeout=timeout)
     def watcher_closure(prop, *args):
         
-        for elem in prop.elements.values():
-            key = elem.identifier
+        for elemname in prop:
+            key = f'{prop.device}.{prop.name}.{elemname}'
             if key not in status_dict.keys():
                 continue
             curdict = status_dict[key]
@@ -201,11 +203,11 @@ def indi_send_status(client, cmd_dict, presetname, tol=1e-3, status_dict=None, w
             if curdict['current_element'] is not None:
                 current = curdict['current_element'].value
             else:
-                current = elem.value
+                current = prop[elemname]
             if curdict['target_element'] is not None:
                 target = curdict['target_element'].value
             else:
-                target = elem.value
+                target = prop[elemname]
                  
             if 'test' in test_dict[key]:
                 ready = test_dict[key]['test'](current, requested)
@@ -237,17 +239,16 @@ def indi_send_status(client, cmd_dict, presetname, tol=1e-3, status_dict=None, w
         # register the watchers
         devname, propname, elemname = key.split('.')
         
-        prop = client.devices[devname].properties[propname]
-        elem = prop.elements[elemname]
+        prop = client.devices[devname][propname]
 
         # add/update an entry in the status dict
         if f'{devname}.{propname}.current' in test_dict.keys():
-            current_element = client.devices[devname].properties[propname].elements['current']
+            current_element = prop._elements['current']
         else:
             current_element = None
 
         if f'{devname}.{propname}.target' in test_dict.keys():
-            target_element = client.devices[devname].properties[propname].elements['target']
+            target_element = prop._elements['target']
         else:
             target_element = None
 
@@ -263,7 +264,7 @@ def indi_send_status(client, cmd_dict, presetname, tol=1e-3, status_dict=None, w
         
         status_dict[key].update(cur_dict)
         
-        prop.add_watcher(watcher_closure)
+        client.register_callback(lambda msg, prop=prop: watcher_closure(prop), device_name=devname, property_name=propname)
         # force an initial update 
         watcher_closure(prop)
     
@@ -273,9 +274,12 @@ def indi_send_status(client, cmd_dict, presetname, tol=1e-3, status_dict=None, w
         
     if curses:
         with suppress_stdout_stderr():
-            console_status(status_dict, presetname, auto_exit=curses_auto_exit)
+            console_status(status_dict, presetname, auto_exit=curses_auto_exit, timeout=timeout)
     else:
+        start = time()
         while not all([v['status'] == 'READY' for v in status_dict.values()]):
+            if time() - start >= timeout:
+                raise TimeoutError(f'Timed out after {timeout} sec waiting for {list(status_dict)}')
             sleep(0.1)
         print('All devices in position!')
 
@@ -302,8 +306,7 @@ def send_indi_triplet():
         k, v = triplet.split('=')
         cmd_dict[k] = parse_value(v)
 
-    client = indi.INDIClient(args.host, args.port)
-    client.start()
+    client = get_indi_client(args.host, args.port)
 
     if not args.nocurses:
         indi_send_status(client, cmd_dict, '[CUSTOM]', curses_auto_exit=not args.hold, curses=True, timeout=args.timeout)
@@ -338,8 +341,7 @@ def main():
     presets = parse_presets(args.presetfile)
 
     if args.preset is not None:
-        client = indi.INDIClient(args.host, args.port)
-        client.start()
+        client = get_indi_client(args.host, args.port)
         if not args.nocurses:
             indi_send_status(client, presets[args.preset], args.preset, curses_auto_exit=not args.hold, curses=True, timeout=args.timeout)
         else:

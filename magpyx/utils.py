@@ -1,7 +1,8 @@
 import multiprocessing as mp
 from time import time, sleep
 
-import purepyindi as indi
+import purepyindi2 as indi
+from purepyindi2.properties import NumberVector, SwitchVector
 import numpy as np
 import ImageStreamIOWrap as shmio
 from time import sleep
@@ -10,7 +11,47 @@ import logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger('utils')
 
-def indi_send_and_wait(client, cmd_dict, tol=1e-3, wait_for_properties=False, timeout=None, return_dict_and_exit=False):
+# upper bound on waits for INDI properties / state changes
+INDI_TIMEOUT_SEC = 60
+
+def get_indi_client(host='localhost', port=7624):
+    '''Connect a purepyindi2 client and subscribe to all properties'''
+    client = indi.IndiClient()
+    client.connect(host=host, port=port)
+    client.get_properties()
+    return client
+
+def wait_for_state(client, state_dict, wait_for_properties=False, timeout=INDI_TIMEOUT_SEC, wait_sleep_sec=0.1):
+    '''
+    Given a dict of {'device.property.element' : value} or
+    {'device.property.element' : {'value' : value, 'test' : func(current, value)}},
+    send the values (one message per property) and wait until all
+    elements satisfy their test (default: equality), or raise TimeoutError.
+    '''
+    if wait_for_properties:
+        client.get_properties_and_wait([k.rsplit('.', maxsplit=1)[0] for k in state_dict],
+                                       timeout_sec=timeout)
+
+    targets = {}
+    by_property = {}
+    for key, spec in state_dict.items():
+        if not isinstance(spec, dict):
+            spec = {'value' : spec}
+        test = spec.get('test', lambda current, value: current == value)
+        targets[key] = (spec['value'], test)
+        propkey, elem = key.rsplit('.', maxsplit=1)
+        by_property.setdefault(propkey, {})[elem] = spec['value']
+
+    for propkey, elems in by_property.items():
+        client.connection.send(client[propkey].make_new_property(**elems))
+
+    start = time()
+    while not all(test(client[key], value) for key, (value, test) in targets.items()):
+        if time() - start >= timeout:
+            raise TimeoutError(f'Timed out after {timeout} sec waiting for INDI state {list(targets)}')
+        sleep(wait_sleep_sec)
+
+def indi_send_and_wait(client, cmd_dict, tol=1e-3, wait_for_properties=False, timeout=INDI_TIMEOUT_SEC, return_dict_and_exit=False):
     '''
     Given a dictionary of the form
     
@@ -21,7 +62,7 @@ def indi_send_and_wait(client, cmd_dict, tol=1e-3, wait_for_properties=False, ti
     current state to match the target.
     
     This is just a light wrapper around
-    INDIClient.wait_for_state.
+    wait_for_state.
     
     Parameters:
         cmd_dict : dict
@@ -36,7 +77,7 @@ def indi_send_and_wait(client, cmd_dict, tol=1e-3, wait_for_properties=False, ti
     
     if wait_for_properties:
             properties = [k.rsplit('.', maxsplit=1)[0] for k in cmd_dict.keys()]
-            client.wait_for_properties(properties, timeout=timeout) 
+            client.get_properties_and_wait(properties, timeout_sec=timeout)
 
 
     toltype = type(tol)
@@ -50,14 +91,14 @@ def indi_send_and_wait(client, cmd_dict, tol=1e-3, wait_for_properties=False, ti
     for key, targ in cmd_dict.items():
         # figure out the associated property kind
         device, prop, element = key.split('.')
-        kind = client.devices[device].properties[prop].KIND
+        prop_obj = client.devices[device][prop]
         
         if toltype is dict:
             tolerance = tol[key]
         else:
             tolerance = tol
 
-        if kind == indi.INDIPropertyKind.NUMBER:
+        if isinstance(prop_obj, NumberVector):
             # for NUMBERs, set command 'target' and test 'current'
             current_dict = {
                 'value' : targ,
@@ -69,7 +110,7 @@ def indi_send_and_wait(client, cmd_dict, tol=1e-3, wait_for_properties=False, ti
             }
             status_dict[key] = target_dict
             status_dict[f'{device}.{prop}.current'] = current_dict
-        elif kind == indi.INDIPropertyKind.SWITCH:
+        elif isinstance(prop_obj, SwitchVector):
             # Set a SWITCH element and test the same element
             status_dict[key] = {'value' : targ}
         else:
@@ -78,7 +119,7 @@ def indi_send_and_wait(client, cmd_dict, tol=1e-3, wait_for_properties=False, ti
     if return_dict_and_exit:
         return status_dict
         
-    return client.wait_for_state(status_dict, wait_for_properties=wait_for_properties, timeout=timeout)
+    return wait_for_state(client, status_dict, wait_for_properties=wait_for_properties, timeout=timeout)
 
 def _is_open(func):
     def deco(self, *args, **kwargs):

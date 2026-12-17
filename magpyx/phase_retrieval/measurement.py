@@ -4,10 +4,8 @@ from time import sleep
 from poppy.zernike import arbitrary_basis
 from astropy.io import fits
 
-from purepyindi import INDIClient
-
 from ..imutils import register_images, slice_to_valid_shape, center_of_mass
-from ..utils import ImageStream, indi_send_and_wait, str2bool
+from ..utils import ImageStream, indi_send_and_wait, str2bool, get_indi_client
 from ..instrument import move_stage, take_dark
 
 import logging
@@ -22,8 +20,7 @@ def take_measurements_from_config(config_params, dm_cmds=None, client=None, dmst
 
     if (client is None) and (not skip_indi):
         # open indi client connection
-        client = INDIClient('localhost', config_params.get_param('diversity', 'port', int))
-        client.start()
+        client = get_indi_client('localhost', config_params.get_param('diversity', 'port', int))
 
     if dmstream is None:
         # open shmims

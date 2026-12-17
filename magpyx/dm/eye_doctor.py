@@ -15,7 +15,7 @@ from glob import glob
 
 import numpy as np
 
-import purepyindi as indi
+import purepyindi2 as indi
 
 from astropy.stats import sigma_clipped_stats
 from scipy.optimize import leastsq, minimize_scalar, dual_annealing
@@ -29,16 +29,16 @@ import logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger('eye_doctor')
 
-from ..utils import ImageStream, send_zeros_to_shmim
+from ..utils import ImageStream, send_zeros_to_shmim, get_indi_client, wait_for_state, INDI_TIMEOUT_SEC
 
-#-----purepyindi interaction-----
+#-----purepyindi2 interaction-----
 
-def get_value(client, device, prop, elem, wait=False, timeout=None):
+def get_value(client, device, prop, elem, wait=False, timeout=INDI_TIMEOUT_SEC):
     '''
     Helper function to return an INDI element
     
     Parameters:
-        client : purepyindi.Client object
+        client : purepyindi2.IndiClient object
         device : str
             Device name
         prop : str
@@ -53,16 +53,16 @@ def get_value(client, device, prop, elem, wait=False, timeout=None):
     Returns: element value
     '''
     if wait:
-        client.wait_for_properties([f'{device}.{prop}',], timeout=timeout)
+        client.get_properties_and_wait([f'{device}.{prop}',], timeout_sec=timeout)
     return client[f'{device}.{prop}.{elem}']
 
-def send_value(client, device, prop, elem, value, wait=False, timeout=None):
+def send_value(client, device, prop, elem, value, wait=False, timeout=INDI_TIMEOUT_SEC):
     '''
     Helper function for setting an INDI element
 
 
     Parameters:
-        client : purepyindi.Client object
+        client : purepyindi2.IndiClient object
         device : str
             Device name
         prop : str
@@ -80,7 +80,7 @@ def send_value(client, device, prop, elem, value, wait=False, timeout=None):
     
     '''
     if wait:
-        client.wait_for_properties([f'{device}.{prop}',], timeout=timeout)
+        client.get_properties_and_wait([f'{device}.{prop}',], timeout_sec=timeout)
     client[f'{device}.{prop}.{elem}'] = value
         
 def zero_dm(client, device):
@@ -88,20 +88,20 @@ def zero_dm(client, device):
     Set all mode amplitudes to 0.
 
     Parameters:
-        client : purepyindi.Client object
+        client : purepyindi2.IndiClient object
         device : str
             Device name
     '''
-    client.wait_for_properties([f'{device}.current_amps', f'{device}.target_amps',], timeout=10)
-    nmodes = len(client.devices[device].properties['current_amps'].elements)
+    client.get_properties_and_wait([f'{device}.current_amps', f'{device}.target_amps',], timeout_sec=10)
+    nmodes = len(list(client.devices[device]['current_amps']))
     send_modes_and_wait(client, device, {m:0 for m in range(nmodes)}, tol=1e-2)
 
 def send_modes_and_wait(client, device, mode_targ_dict, tol=1e-3, wait_for_properties=True, timeout=10):
     '''
-    Send target commands via purepyindi and return only after current becomes the target.
+    Send target commands via purepyindi2 and return only after current becomes the target.
 
     Parameters:
-        client: purepyindi.INDIClient
+        client: purepyindi2.IndiClient
         device: str
             INDI device name. Ex: wooferModes
         mode_targ_dict : dict
@@ -123,7 +123,7 @@ def send_modes_and_wait(client, device, mode_targ_dict, tol=1e-3, wait_for_prope
             #f'{device}.target_amps.{mode:0>4}': {
             #    'value': targ,
             }})
-    return client.wait_for_state(status_dict, wait_for_properties=wait_for_properties, timeout=timeout)
+    return wait_for_state(client, status_dict, wait_for_properties=wait_for_properties, timeout=timeout)
 
 #----- metrics and analysis -----
 
@@ -420,7 +420,7 @@ def move_measure_metric(val, client, device, shmim, nmode, nimages, metric, metr
     Parameters:
         val : float
             Mode amplitude
-        client: purepyindi.INDIClient
+        client: purepyindi2.IndiClient
         device : str
             INDI device name
         shmim : magpyx.utils.ImageStream
@@ -458,7 +458,7 @@ def grid_sweep(client, device, shmim, n, nimages, curbounds, nsteps, nrepeats, m
     Fit a quadratic and find the point that minimizes the metric.
 
     Parameters:
-        client: purepyindi.INDIClient
+        client: purepyindi2.IndiClient
         device : str
             INDI device name
         shmim : magpyx.utils.ImageStream
@@ -548,7 +548,7 @@ def eye_doctor(client, device, shmim, nimages, modes, bounds, search_kind='grid'
     specified by the metric_dict argument.
 
     Parameters:
-        client: purepyindi.INDIClient
+        client: purepyindi2.IndiClient
         device : str
             INDI device name
         shmim : magpyx.utils.ImageStream
@@ -578,7 +578,7 @@ def eye_doctor(client, device, shmim, nimages, modes, bounds, search_kind='grid'
     '''
 
     # wait for devices to appear on INDI client
-    client.wait_for_properties([f'{device}.{targ_prop}', f'{device}.{curr_prop}'])
+    client.get_properties_and_wait([f'{device}.{targ_prop}', f'{device}.{curr_prop}'], timeout_sec=INDI_TIMEOUT_SEC)
 
     optimized_amps = []
     metric_vals = []
@@ -641,7 +641,7 @@ def build_sequence(client, device, shmim, nimages, metric=get_image_coresum, met
 
 
     Parameters:
-        client: purepyindi.INDIClient
+        client: purepyindi2.IndiClient
         device : str
             INDI device name
         shmim : magpyx.utils.ImageStream
@@ -721,7 +721,7 @@ def eye_doctor_comprehensive(client, device, shmim, nimages, metric=get_image_co
     modes.
 
     Parameters:
-        client: purepyindi.INDIClient
+        client: purepyindi2.IndiClient
         device : str
             INDI device name
         shmim : magpyx.utils.ImageStream
@@ -764,8 +764,8 @@ def eye_doctor_comprehensive(client, device, shmim, nimages, metric=get_image_co
     '''
 
     # reject modes that aren't allowed
-    client.wait_for_properties([f'{device}.current_amps', f'{device}.target_amps',])
-    nmodes = len(client.devices[device].properties['current_amps'].elements)
+    client.get_properties_and_wait([f'{device}.current_amps', f'{device}.target_amps',], timeout_sec=INDI_TIMEOUT_SEC)
+    nmodes = len(list(client.devices[device]['current_amps']))
     logger.info(f'Number of modes avaiable: {nmodes}')
     allowed_modes = [m for m in modes if m in range(nmodes)]
     if len(allowed_modes) < len(modes):
@@ -835,8 +835,7 @@ def console_modal():
     args = parser.parse_args()
 
     # connect to INDI server
-    client = indi.INDIClient('localhost', args.portINDI)
-    client.start()
+    client = get_indi_client('localhost', args.portINDI)
 
     # connect to shmim
     shmim = ImageStream(args.shmim)
@@ -884,8 +883,7 @@ def console_comprehensive():
     args = parser.parse_args()
 
     # connect to INDI server
-    client = indi.INDIClient('localhost', args.portINDI)
-    client.start()
+    client = get_indi_client('localhost', args.portINDI)
 
     # connect to shmim
     shmim = ImageStream(args.shmim)
@@ -908,7 +906,7 @@ def console_comprehensive():
                              ncluster=5, nrepeat=args.nclusterrepeats, nseqrepeat=args.nseqrepeat, randomize=True,
                              curr_prop='current_amps', targ_prop='target_amps', baseline=not args.reset, focus_first=focus_first)
     shmim.close()
-    client.stop()
+    client.connection.stop()
 
 def write_new_flat(dm, description=None, filename=None, update_symlink=False, overwrite=False):
     '''
@@ -1000,8 +998,7 @@ def console_zero_all_modes():
     args = parser.parse_args()
 
     # start a client
-    client = indi.INDIClient('localhost', args.portINDI)
-    client.start()
+    client = get_indi_client('localhost', args.portINDI)
 
     # zero the DM
     zero_dm(client, args.dmDevice)
@@ -1023,8 +1020,7 @@ def console_update_flat():
     flatbasename = os.path.splitext(os.path.basename(flatname))[0]
 
     # zero modes
-    client = indi.INDIClient('localhost', port)
-    client.start()
+    client = get_indi_client('localhost', port)
     if dm.upper() == 'WOOFER':
         device = 'wooferModes'
         dmdevice = 'dmwoofer'
@@ -1061,7 +1057,7 @@ def console_update_flat():
     client[f'{dmdevice}.flat_set.toggle'] = indi.SwitchState.ON # set flat
     sleep(5) # I don't know why I need this.
     logger.info(f"Reloaded flat on {dmdevice}.")
-    client.stop()
+    client.connection.stop()
 
 if __name__ == '__main__':
     pass

@@ -9,7 +9,7 @@ import numpy as np
 from astropy.io import fits
 from .utils import ImageStream
 
-from purepyindi import INDIClient
+from .utils import get_indi_client, wait_for_state
 
 import logging
 logging.basicConfig(level=logging.INFO)
@@ -89,14 +89,13 @@ def display_spots_on_camera(camera, spot_locs, nimages=1, vmin=None, vmax=None):
     
 def move_spots_to_indi(spot_locs):
 
-    client = INDIClient('localhost', 7624)
-    client.start()
+    client = get_indi_client('localhost', 7624)
 
     for n, s in enumerate(spot_locs):
         cmd_dict = {
             f'mwfsMonitor.xSpot.{n:0>2}': {'value': s[0]},
             f'mwfsMonitor.ySpot.{n:0>2}': {'value': s[1]},
         }
-        client.wait_for_state(cmd_dict, wait_for_properties=True, timeout=10)
+        wait_for_state(client, cmd_dict, wait_for_properties=True, timeout=10)
     logger.info("Moved spot locations to mwfsMonitor.")
     
