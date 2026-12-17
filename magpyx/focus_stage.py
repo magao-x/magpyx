@@ -2,11 +2,10 @@
 from astropy.io import fits
 from datetime import datetime, timezone
 import glob
-from magpyx.utils import ImageStream,indi_send_and_wait
+from magpyx.utils import ImageStream,indi_send_and_wait, get_indi_client, INDI_TIMEOUT_SEC
 import matplotlib.pyplot as plt
 import numpy as np
 import os
-import purepyindi as indi
 import sys
 from scipy.optimize import curve_fit
 
@@ -167,14 +166,13 @@ def command_stage(client, indi_triplet, value):
 #ACTUAL FOCUS SCRIPT
 def auto_focus_realtime(camera='camsci1', stage='stagesci1', start=0, stop=None, steps=50, exposure=None, threshold=0.5,
                         savefigure=False, outpath=None, number=1, sequence=1, indi_port = 7624):
-    client = indi.INDIClient('localhost', indi_port)
-    client.start()  #start INDI client
+    client = get_indi_client('localhost', indi_port)  #start INDI client
     if exposure is not None:
         command_dict = {f'{camera}.exptime.target' : exposure}
         indi_send_and_wait(client, command_dict, tol=1e-2, wait_for_properties=True, timeout = 30) #if exptime arg is given INDI will change the camera to that exptime
     if stop is None:
-        client.wait_for_properties([f'{stage}.position'])
-        stop = client.devices[stage].properties['position'].elements['target'].max #if no stop arg given then it will grab max stage value from INDI
+        client.get_properties_and_wait([f'{stage}.position'], timeout_sec=INDI_TIMEOUT_SEC)
+        stop = client.devices[stage]['position']._elements['target'].max #if no stop arg given then it will grab max stage value from INDI
     positions = np.linspace(start,stop,steps)
     data_cube = acquire_data(client, positions, camera=camera, stage=stage, outpath=outpath, number=number, sequence=sequence) #capture/bg subtract images
     all_positions = np.tile(positions,sequence)

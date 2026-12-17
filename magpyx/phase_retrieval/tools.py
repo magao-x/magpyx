@@ -17,7 +17,7 @@ from ..dm.dmutils import get_hadamard_modes, map_vector_to_square
 from ..dm import control
 from ..imutils import rms, write_to_fits, remove_plane
 
-from purepyindi import INDIClient
+from ..utils import get_indi_client
 
 from .estimation import multiprocess_phase_retrieval, get_coords, arbitrary_basis, gauss_convolve, defocus_rms_to_lateral_shift, downscale_local_mean, DEFAULT_STEPS, STEPS_NOXY
 from .. import pupils
@@ -204,8 +204,7 @@ def close_loop(config_params):
     if skip_indi:
         client = None
     else:
-        client = INDIClient('localhost', config_params.get_param('diversity', 'port', int))
-        client.start()
+        client = get_indi_client('localhost', config_params.get_param('diversity', 'port', int))
 
     # open shmims
     dmstream = ImageStream(config_params.get_param('control', 'dmctrlchannel', str))
@@ -279,7 +278,7 @@ def close_loop(config_params):
                         leak=leak, delay=delay, paramdict=wfsfuncdict)
 
     # close all the things
-    client.stop()
+    client.connection.stop()
     dmstream.close()
     camstream.close()
 
